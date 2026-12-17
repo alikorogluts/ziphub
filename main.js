@@ -1,10 +1,17 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Notification, protocol, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const archiver = require('archiver');
 const AdmZip = require('adm-zip');
 const { createExtractorFromFile } = require('node-unrar-js');
 
+const { pathToFileURL } = require('node:url');
+const packaged = app.isPackaged || process.env.NODE_ENV === 'production';
+const home = packaged ? 'ziphub://app/' : 'http://localhost:3000/';
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'ziphub',
+  privileges: { standard: true, secure: true, supportFetchAPI: true },
+}]);
 let mainWindow;
 
 function createWindow() {
@@ -13,30 +20,36 @@ function createWindow() {
     height: 750,
     titleBarStyle: 'hiddenInset',
     webPreferences: {
-      nodeIntegration: true,
-      contextIsolation: false,
-      webSecurity: false, // Dosya yolu erişimi için
+      preload: path.join(__dirname, "preload.cjs"),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
     },
   });
 
-  const isDev = process.env.NODE_ENV !== 'production';
-
-  if (isDev) {
-    mainWindow.loadURL('http://localhost:3000');
-    mainWindow.webContents.openDevTools();
-  } else {
-    mainWindow.loadFile(path.join(__dirname, 'out/index.html'));
-  }
-
-  // Drag & Drop için dosya yolu desteği
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (url.startsWith('file://')) {
-      event.preventDefault();
-    }
-  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', event => event.preventDefault());
+  mainWindow.webContents.on('will-redirect', event => event.preventDefault());
+  mainWindow.loadURL(home);
 }
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => {
+  if (packaged) {
+    const root = path.join(__dirname, 'out');
+    protocol.handle('ziphub', request => {
+      const url = new URL(request.url);
+      if (url.host !== 'app' || request.method !== 'GET') return new Response(null, { status: 403 });
+      const asset = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      const target = path.resolve(root, asset);
+      if (!target.startsWith(root + path.sep) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+        return new Response(null, { status: 404 });
+      }
+      return net.fetch(pathToFileURL(target).href);
+    });
+  }
+  createWindow();
+});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
@@ -88,36 +101,25 @@ function getUniqueFileName(filePath) {
   return newPath;
 }
 
-ipcMain.handle('show-in-folder', async (event, filePath) => {
+function handleTrusted(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!mainWindow || mainWindow.isDestroyed() ||
+        event.sender !== mainWindow.webContents ||
+        event.senderFrame !== mainWindow.webContents.mainFrame) {
+      throw new Error('Unexpected sender');
+    }
+    const url = new URL(event.senderFrame.url);
+    if (url.href !== home) throw new Error('Unexpected document');
+    return handler(event, ...args);
+  });
+}
+
+handleTrusted('show-in-folder', async (event, filePath) => {
   if (filePath) shell.showItemInFolder(filePath);
 });
 
-// Sürüklenen dosyanın yolunu al (Fallback)
-ipcMain.handle('get-file-path-from-drop', async (event, fileName) => {
-  console.log('🔍 Dosya yolu aranıyor:', fileName);
-  
-  // Masaüstü ve Downloads klasörlerinde ara
-  const searchPaths = [
-    app.getPath('desktop'),
-    app.getPath('downloads'),
-    app.getPath('documents'),
-    app.getPath('home')
-  ];
-
-  for (const searchPath of searchPaths) {
-    const potentialPath = path.join(searchPath, fileName);
-    if (fs.existsSync(potentialPath)) {
-      console.log('✅ Dosya bulundu:', potentialPath);
-      return { success: true, path: potentialPath };
-    }
-  }
-
-  console.log('❌ Dosya bulunamadı');
-  return { success: false, path: null };
-});
-
 // ÖN İZLEME - DÜZELTİLDİ
-ipcMain.handle('get-archive-content', async (event, filePath) => {
+handleTrusted('get-archive-content', async (event, filePath) => {
   console.log('🔍 Ön izleme isteği - Gelen veri:', filePath, 'Tip:', typeof filePath);
   
   // Dosya yolunu al
@@ -165,7 +167,7 @@ ipcMain.handle('get-archive-content', async (event, filePath) => {
 });
 
 // SIKIŞTIRMA - DÜZELTİLDİ
-ipcMain.handle('create-zip', async (event, filePath) => {
+handleTrusted('create-zip', async (event, filePath) => {
   console.log('📤 Sıkıştırma isteği - Gelen veri:', filePath, 'Tip:', typeof filePath);
   
   // Dosya yolunu al
@@ -270,7 +272,7 @@ ipcMain.handle('create-zip', async (event, filePath) => {
 });
 
 // EXTRACT - DÜZELTİLDİ
-ipcMain.handle('extract-archive', async (event, filePathArg) => {
+handleTrusted('extract-archive', async (event, filePathArg) => {
   console.log('📥 Extract isteği - Gelen veri:', filePathArg, 'Tip:', typeof filePathArg);
   
   // Dosya yolunu al

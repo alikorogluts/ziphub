@@ -21,8 +21,8 @@ The development script starts Next.js and Electron together. Electron loads `htt
 | `pnpm run pack` | Unpacked desktop application via electron-builder |
 | `pnpm run dist` | Distribution artifacts for the configured platform |
 
-The production branch in `main.js` expects `NODE_ENV=production`. Check the packaged app with the development server stopped before distributing it.
+Packaged builds load the exported HTML locally. Check the packaged app with the development server stopped before distributing it.
 
 ## Test safely
 
-Use a fresh temporary folder with two small text files. Create a ZIP, inspect its contents, extract it into another empty directory and compare both files. The current window enables Node integration and disables context isolation and web security. Use only trusted local content while those settings remain in place.
+Use a fresh temporary folder with two small text files. Create a ZIP, inspect its contents, extract it into another empty directory and compare both files. The renderer runs in a sandbox with context isolation. [The preload bridge](preload.cjs) exposes specific archive operations and passes opaque references for dropped files. Use trusted archives while testing.

@@ -2,6 +2,19 @@
 import { useState, useRef, useEffect, DragEvent } from 'react';
 import { FolderArchive, FileInput, Loader2, UploadCloud, Terminal, FolderOpen, FileText, X } from 'lucide-react';
 
+type ArchiveResult = { success: boolean; message: string; outputPath?: string; files: string[] };
+declare global {
+  interface Window {
+    zipHub: {
+      droppedFile(file: File): string;
+      preview(id: string): Promise<ArchiveResult>;
+      run(action: 'create-zip' | 'extract-archive', id: string | null): Promise<ArchiveResult>;
+      reveal(id: string): Promise<void>;
+      onProgress(callback: (data: { percent: number; message: string }) => void): () => void;
+    };
+  }
+}
+
 type PendingFile = {
   path: string;
   name: string;
@@ -16,7 +29,7 @@ export default function Home() {
   const [isDragging, setIsDragging] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [pendingFile, setPendingFile] = useState<PendingFile | null>(null);
-  
+
   const [previewFiles, setPreviewFiles] = useState<string[]>([]);
   const [fetchingPreview, setFetchingPreview] = useState(false);
 
@@ -38,26 +51,21 @@ export default function Home() {
   // PROGRESS DİNLEYİCİ
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    
+
     try {
-      const { ipcRenderer } = (window as any).require('electron');
-      
-      const progressHandler = (_: any, data: { percent: number; message: string }) => {
+
+      const progressHandler = (data: { percent: number; message: string }) => {
         console.log('📊 Frontend Progress:', data);
         setProgress(data.percent);
         setProgressMessage(data.message);
         setShowProgress(true);
-        
+
         if (data.percent === 100) {
           setTimeout(() => setShowProgress(false), 2000);
         }
       };
 
-      ipcRenderer.on('operation-progress', progressHandler);
-
-      return () => {
-        ipcRenderer.removeListener('operation-progress', progressHandler);
-      };
+      return window.zipHub.onProgress(progressHandler);
     } catch (error) {
       console.error('IPC Renderer hatası:', error);
     }
@@ -65,23 +73,21 @@ export default function Home() {
 
   const openInFinder = () => {
     if (outputPath) {
-      const { ipcRenderer } = (window as any).require('electron');
-      ipcRenderer.invoke('show-in-folder', outputPath);
+      window.zipHub.reveal(outputPath);
     }
   };
 
   const getPreview = async (filePath: string) => {
     setFetchingPreview(true);
     setPreviewFiles([]);
-    
+
     console.log('🔍 Ön izleme isteniyor:', filePath);
-    
+
     try {
-      const { ipcRenderer } = (window as any).require('electron');
-      const result = await ipcRenderer.invoke('get-archive-content', filePath);
-      
+      const result = await window.zipHub.preview(filePath);
+
       console.log('📋 Ön izleme sonucu:', result);
-      
+
       if (result.success && result.files.length > 0) {
         setPreviewFiles(result.files);
         addLog(`📋 ${result.files.length} dosya tespit edildi`);
@@ -98,7 +104,7 @@ export default function Home() {
     }
   };
 
-  const runProcess = async (command: string, filePath: string | null = null) => {
+  const runProcess = async (command: 'create-zip' | 'extract-archive', filePath: string | null = null) => {
     setLoading(true);
     setLogs([]);
     setOutputPath(null);
@@ -108,27 +114,26 @@ export default function Home() {
     setShowProgress(false);
 
     addLog('🚀 İşlem başlatılıyor...');
-    
+
     console.log('🎯 RunProcess çağrıldı:', { command, filePath });
-    
+
     if (filePath) {
-      addLog(`📄 Dosya: ${filePath.split('/').pop()}`);
+      addLog('📄 Seçilen dosya işleniyor.');
     } else {
       addLog('📂 Dosya seçim penceresi açılıyor...');
     }
 
     try {
-      const { ipcRenderer } = (window as any).require('electron');
-      
+
       // Backend'e string olarak gönder
-      const result = await ipcRenderer.invoke(command, filePath);
+      const result = await window.zipHub.run(command, filePath);
 
       console.log('✅ Backend sonucu:', result);
 
       if (result.success) {
         addLog(`✅ ${result.message}`);
         if (result.outputPath) {
-          addLog(`💾 Kaydedildi: ${result.outputPath}`);
+          addLog("💾 Arşiv işlemi tamamlandı.");
           setOutputPath(result.outputPath);
         }
       } else {
@@ -142,7 +147,7 @@ export default function Home() {
       setPendingFile(null);
       setPreviewFiles([]);
       addLog('🏁 Tamamlandı.');
-      
+
       setTimeout(() => {
         setShowProgress(false);
       }, 3000);
@@ -169,55 +174,11 @@ export default function Home() {
     console.log('📦 Dosya bırakıldı');
 
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      const file = e.dataTransfer.files[0] as any;
+      const file = e.dataTransfer.files[0];
       const fileName = file.name;
-      
-      // Dosya yolunu Electron API ile al
-      let filePath = '';
-      
-      try {
-        // Yöntem 1: file.path (standart Electron)
-        if (file.path && file.path !== '') {
-          filePath = file.path;
-          console.log('✅ Yöntem 1: file.path kullanıldı:', filePath);
-        } 
-        // Yöntem 2: DataTransfer items API
-        else if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
-          const item = e.dataTransfer.items[0];
-          if (item.kind === 'file') {
-            const droppedFile = item.getAsFile();
-            if (droppedFile && (droppedFile as any).path) {
-              filePath = (droppedFile as any).path;
-              console.log('✅ Yöntem 2: DataTransfer item.path kullanıldı:', filePath);
-            }
-          }
-        }
-        // Yöntem 3: Backend'den dosya ara
-        else {
-          console.log('⚠️ Dosya yolu alınamadı, backend\'de aranıyor...');
-          const { ipcRenderer } = (window as any).require('electron');
-          const result = await ipcRenderer.invoke('get-file-path-from-drop', fileName);
-          
-          if (result.success) {
-            filePath = result.path;
-            console.log('✅ Yöntem 3: Backend\'de bulundu:', filePath);
-          }
-        }
-      } catch (error) {
-        console.error('Dosya yolu alma hatası:', error);
-      }
-
-      // Son çare: Manuel seçim yap
-      if (!filePath || filePath.trim() === '') {
-        addLog('⚠️ Dosya yolu otomatik alınamadı - Manuel seçim açılıyor');
-        console.warn('File.path alınamadı. File objesi:', {
-          name: file.name,
-          size: file.size,
-          type: file.type,
-          lastModified: file.lastModified,
-          path: file.path
-        });
-        
+      const filePath = window.zipHub.droppedFile(file);
+      if (!filePath) {
+        addLog('Dosya yoluna erişilemedi. Dosyayı seçin.');
         // Manuel dialog aç
         const actionType = fileName.toLowerCase().endsWith('.zip') || fileName.toLowerCase().endsWith('.rar') ? 'extract-archive' : 'create-zip';
         runProcess(actionType, null);
@@ -238,22 +199,22 @@ export default function Home() {
         addLog(`📁 Klasör/Dosya algılandı: ${fileName}`);
         setPreviewFiles([]);
       }
-      
+
       setPendingFile({ path: filePath, name: fileName, type: actionType });
       setModalOpen(true);
     }
   };
 
   return (
-    <div 
+    <div
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`relative flex flex-col h-screen font-sans overflow-hidden transition-colors duration-300 
-        ${isDragging ? 'bg-blue-50 dark:bg-blue-900/20' : 'bg-slate-50 dark:bg-[#0f172a]'} 
+      className={`relative flex flex-col h-screen font-sans overflow-hidden transition-colors duration-300
+        ${isDragging ? 'bg-blue-50 dark:bg-blue-900/20' : 'bg-slate-50 dark:bg-[#0f172a]'}
         text-slate-900 dark:text-white`}
     >
-      
+
       {isDragging && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-blue-500/10 backdrop-blur-sm border-4 border-dashed border-blue-500 m-4 rounded-3xl pointer-events-none">
           <div className="text-center animate-bounce">
@@ -268,7 +229,7 @@ export default function Home() {
       </div>
 
       <div className="flex-1 flex flex-col items-center justify-center p-6 z-10 w-full max-w-4xl mx-auto">
-        
+
         <div className="mb-8 text-center">
           <h1 className="text-5xl font-black tracking-tighter bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600 dark:from-blue-400 dark:via-purple-400 dark:to-pink-400 bg-clip-text text-transparent drop-shadow-sm">
             ZipHUB
@@ -290,7 +251,7 @@ export default function Home() {
               </span>
             </div>
             <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-4 overflow-hidden shadow-inner">
-              <div 
+              <div
                 className="bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 h-full rounded-full transition-all duration-500 ease-out flex items-center justify-end pr-2"
                 style={{ width: `${progress}%` }}
               >
@@ -341,7 +302,7 @@ export default function Home() {
               <span>Sistem Logları</span>
             </div>
             {outputPath && !loading && (
-              <button 
+              <button
                 onClick={openInFinder}
                 className="flex items-center gap-1 text-xs bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded-lg transition font-medium"
               >
@@ -350,7 +311,7 @@ export default function Home() {
               </button>
             )}
           </div>
-          
+
           <div className="p-4 overflow-y-auto font-mono text-xs space-y-1 flex-1">
             {logs.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full text-slate-500">
@@ -360,9 +321,9 @@ export default function Home() {
             ) : (
               logs.map((log, index) => (
                 <div key={index} className={`
-                  ${log.includes('✅') ? 'text-green-400 font-semibold' : 
-                    log.includes('❌') || log.includes('🔥') ? 'text-red-400 font-semibold' : 
-                    log.includes('🚀') ? 'text-yellow-400 font-semibold' : 
+                  ${log.includes('✅') ? 'text-green-400 font-semibold' :
+                    log.includes('❌') || log.includes('🔥') ? 'text-red-400 font-semibold' :
+                    log.includes('🚀') ? 'text-yellow-400 font-semibold' :
                     log.includes('📊') ? 'text-blue-400' : 'text-slate-300'}
                 `}>
                   {log}
@@ -377,7 +338,7 @@ export default function Home() {
       {modalOpen && pendingFile && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-900/90 backdrop-blur-md p-4 animate-in fade-in duration-200">
           <div className="bg-white dark:bg-gray-800 p-6 rounded-3xl shadow-2xl max-w-lg w-full border-2 border-slate-200 dark:border-gray-700 flex flex-col max-h-[85vh]">
-            
+
             <div className="mb-4 flex items-start justify-between">
               <div className="flex-1">
                 <h3 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -388,7 +349,7 @@ export default function Home() {
                   {pendingFile.name}
                 </p>
               </div>
-              <button 
+              <button
                 onClick={() => setModalOpen(false)}
                 className="ml-2 p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition"
               >
@@ -400,14 +361,14 @@ export default function Home() {
               <div className="bg-slate-100 dark:bg-slate-900 rounded-xl p-4 mb-6 flex-1 overflow-y-auto min-h-[150px] max-h-[350px] border border-slate-200 dark:border-slate-700">
                 {fetchingPreview ? (
                   <div className="flex items-center justify-center h-full text-slate-500 gap-2">
-                    <Loader2 className="animate-spin" size={18}/> 
+                    <Loader2 className="animate-spin" size={18}/>
                     <span className="font-medium">İçerik okunuyor...</span>
                   </div>
                 ) : (
                   <ul className="space-y-1.5">
                     {previewFiles.slice(0, 100).map((file, i) => (
                       <li key={i} className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 p-1 rounded transition">
-                        <FileText size={14} className="opacity-50 flex-shrink-0 mt-0.5"/> 
+                        <FileText size={14} className="opacity-50 flex-shrink-0 mt-0.5"/>
                         <span className="break-all">{file}</span>
                       </li>
                     ))}
@@ -433,15 +394,15 @@ export default function Home() {
                 </p>
               </div>
             )}
-            
+
             <div className="flex gap-3 mt-auto">
-              <button 
+              <button
                 onClick={() => setModalOpen(false)}
                 className="flex-1 py-3 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-white font-semibold hover:bg-slate-200 dark:hover:bg-slate-600 transition"
               >
                 İptal
               </button>
-              <button 
+              <button
                 onClick={() => runProcess(pendingFile.type === 'compress' ? 'create-zip' : 'extract-archive', pendingFile.path)}
                 className={`flex-[2] py-3 rounded-xl font-bold text-white shadow-lg transition transform hover:scale-105 flex items-center justify-center gap-2
                   ${pendingFile.type === 'compress' ? 'bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400' : 'bg-gradient-to-r from-purple-600 to-purple-500 hover:from-purple-500 hover:to-purple-400'}`}
