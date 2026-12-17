@@ -1,85 +1,28 @@
-ZipHub
+# ZipHub
 
-ZipHub is a cross-platform desktop ZIP management application built with Next.js and Electron. The goal of this project is to combine a modern web-based UI with native desktop capabilities using a single codebase.
+A desktop archive utility built with Electron and Next.js. The [React interface](src/app/page.tsx) sends archive operations to the [Electron main process](main.js), which handles file dialogs, filesystem access and progress updates.
 
-⸻
+## Development
 
-🚀 Getting Started
+Use Node.js 22.12 or newer and pnpm. Run from the repository root on a desktop with a graphical session.
 
-First, install the dependencies:
-
-pnpm install
-
-Start the Next.js development server:
-
+```sh
+pnpm install --frozen-lockfile
 pnpm dev
+```
 
-To run the Electron desktop application (in a separate terminal):
+The development script starts Next.js and Electron together. Electron loads `http://localhost:3000`. Keep that port free and reload the window once Next.js is ready if it opens early. Native file operations require the Electron window.
 
-pnpm run electron
+## Build and package
 
-You can also view the web version in your browser:
-👉 http://localhost:3000
+| Command | Output |
+| --- | --- |
+| `pnpm build` | Static export in `out/` using [next.config.ts](next.config.ts) |
+| `pnpm run pack` | Unpacked desktop application via electron-builder |
+| `pnpm run dist` | Distribution artifacts for the configured platform |
 
-⸻
+The production branch in `main.js` expects `NODE_ENV=production`. Check the packaged app with the development server stopped before distributing it.
 
-🛠️ Project Structure
-	•	app/ – Next.js App Router pages
-	•	main.js – Electron main process
-	•	public/ – Static assets
-	•	package.json – Scripts and dependencies
+## Test safely
 
-To edit the main page:
-
-app/page.tsx
-
-Changes are reflected automatically during development.
-
-⸻
-
-🎨 Fonts & Optimization
-
-This project uses next/font to automatically optimize and load the Geist font by Vercel.
-
-Benefits:
-	•	No external font requests
-	•	Improved performance
-	•	Better loading behavior
-
-⸻
-
-📚 Learn More
-
-To learn more about the technologies used in this project:
-	•	Next.js Documentation: https://nextjs.org/docs
-	•	Learn Next.js: https://nextjs.org/learn
-	•	Next.js GitHub Repository: https://github.com/vercel/next.js
-
-⸻
-
-📦 Build & Packaging (Electron)
-
-To build the Next.js application:
-
-pnpm run build
-
-Electron packaging (e.g. .exe, .dmg) can be added later using electron-builder.
-
-⸻
-
-🌐 Deployment
-
-For deploying the web version, Vercel is recommended:
-	•	https://vercel.com/new
-
-Desktop versions can be distributed separately as native installers.
-
-⸻
-
-✍️ Notes
-	•	This project is intended for educational and personal development purposes
-	•	pnpm is used as the package manager (npm/yarn are not recommended)
-
-⸻
-
-ZipHub – A modern desktop experience powered by Next.js and Electron
+Use a fresh temporary folder with two small text files. Create a ZIP, inspect its contents, extract it into another empty directory and compare both files. The current window enables Node integration and disables context isolation and web security. Use only trusted local content while those settings remain in place.
